@@ -33,6 +33,11 @@ if noctalia.fileExists(markerPath) then
     noctalia.removeFile(markerPath)
 end
 
+local rebootFile = markerPath .. ".reboot"
+if noctalia.fileExists(rebootFile) then
+    noctalia.removeFile(rebootFile)
+end
+
 local refresh
 
 local function publishState()
@@ -334,7 +339,65 @@ function refresh(showToast)
     checkSystem(prev, showToast)
 end
 
+local function notifyRebootIfNeeded()
+    if not noctalia.fileExists(rebootFile) then
+        return
+    end
+    local raw = noctalia.readFile(rebootFile)
+    noctalia.removeFile(rebootFile)
+    if not raw then
+        return
+    end
+    local list = {}
+    for line in string.gmatch(raw, "[^\n]+") do
+        table.insert(list, line)
+    end
+    if #list == 0 then
+        return
+    end
+
+    local summary = noctalia.trp("toast.rebootRequired", #list)
+    if summary == nil or summary == "toast.rebootRequired" then
+        if #list == 1 then
+            summary = "1 pacote exige reiniciar o sistema"
+        else
+            summary = tostring(#list) .. " pacotes exigem reiniciar o sistema"
+        end
+    end
+    local rebootLabel = noctalia.tr("action.reboot")
+    if rebootLabel == nil or rebootLabel == "action.reboot" then
+        rebootLabel = "Reiniciar agora"
+    end
+    local laterLabel = noctalia.tr("action.later")
+    if laterLabel == nil or laterLabel == "action.later" then
+        laterLabel = "Depois"
+    end
+
+    noctalia.notify(summary, table.concat(list, "\n"), {
+        actions = {
+            { id = "reboot", label = rebootLabel },
+            { id = "later", label = laterLabel },
+        },
+        onAction = "onRebootAction",
+    })
+end
+
+function onRebootAction(id, _context)
+    if id == "reboot" then
+        noctalia.runAsync("systemctl reboot")
+    end
+end
+
 local function doUpdate()
+    local rebootPrompt = noctalia.getConfig("rebootPrompt")
+    if rebootPrompt == nil then rebootPrompt = true end
+    local rebootPkgs = noctalia.getConfig("rebootPackages")
+    if rebootPkgs == nil or rebootPkgs == "" then
+        rebootPkgs = "linux linux-lts linux-zen linux-hardened linux-rt linux-rt-lts linux-cachyos linux-cachyos.* linux-firmware linux-firmware.* glibc systemd systemd-libs systemd-sysvcompat dbus dbus-broker nvidia nvidia-utils nvidia-dkms nvidia-open nvidia-open-dkms nvidia-lts nvidia-open-lts mkinitcpio grub grub-btrfs systemd-boot intel-ucode amd-ucode xorg-server xorg-server-common"
+    end
+    if noctalia.fileExists(rebootFile) then
+        noctalia.removeFile(rebootFile)
+    end
     local preserveList = noctalia.getConfig("cachePreserveList") or ""
     local excludes = ""
     if preserveList ~= "" then
@@ -354,6 +417,7 @@ local function doUpdate()
         .. '\n'
         .. 'PACMAN_PRE=$(checkupdates 2>/dev/null || true)\n'
         .. 'AUR_PRE=$(yay -Qua 2>/dev/null || true)\n'
+        .. 'LOG_START=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)\n'
         .. '\n'
         .. 'echo -e "${Y}-> INICIANDO AS ATUALIZAÇÕES${N}"\n'
         .. 'yay -Syu --noconfirm 2>&1\n'
@@ -548,8 +612,42 @@ local function doUpdate()
 
     script = script
         .. 'echo "========================================="\n'
+        .. 'echo ""\n'
+        .. 'REBOOT_PKGS="' .. shellEscape(rebootPkgs) .. '"\n'
+        .. 'UPDATED=$(tail -n +$((LOG_START+1)) /var/log/pacman.log 2>/dev/null | grep -E "] (upgraded|installed) " | cut -d" " -f4 | sort -u)\n'
+        .. 'if [ -z "$UPDATED" ]; then\n'
+        .. '    UPDATED=$(printf "%s\\n%s\\n" "$PACMAN_PRE" "$AUR_PRE" | cut -d" " -f1 | sed "s|^[^/]*/||" | sort -u)\n'
+        .. 'fi\n'
+        .. 'REBOOT_RE=$(printf "%s" "$REBOOT_PKGS" | tr " " "|")\n'
+        .. 'REBOOT_LIST=""\n'
+        .. 'if [ -n "$REBOOT_RE" ]; then\n'
+        .. '    REBOOT_LIST=$(printf "%s\\n" "$UPDATED" | grep -E "^($REBOOT_RE)$" | grep -v -- "-headers$" | sort -u)\n'
+        .. 'fi\n'
+        .. 'if [ ! -d "/usr/lib/modules/$(uname -r)" ]; then\n'
+        .. '    REBOOT_LIST=$(printf "%s\\nkernel\\n" "$REBOOT_LIST" | grep -v "^$" | sort -u)\n'
+        .. 'fi\n'
+        .. 'printf "%s\\n" "$REBOOT_LIST" | grep -v "^$" > "' .. rebootFile .. '" || true\n'
         .. ': > "' .. markerPath .. '"\n'
         .. 'noctalia msg plugin rael2pac/arch-updater:updater all update-done >/dev/null 2>&1 || true\n'
+        .. 'if [ -n "$REBOOT_LIST" ]; then\n'
+        .. '    echo ""\n'
+        .. '    echo -e "${Y}⚠ ATENÇÃO: os seguintes pacotes exigem reiniciar o sistema:${N}"\n'
+        .. '    printf "%s\\n" "$REBOOT_LIST" | while IFS= read -r _p; do [ -n "$_p" ] && echo -e "   ${C}• $_p${N}"; done\n'
+        .. '    echo ""\n'
+        .. '    if [ "' .. (rebootPrompt and "1" or "0") .. '" = "1" ]; then\n'
+        .. '        read -r -p "Deseja reiniciar agora? [s/N] " _ans\n'
+        .. '        case "$_ans" in\n'
+        .. '            s|S|sim|Sim|SIM|y|Y|yes|Yes)\n'
+        .. '                echo -e "${G}Reiniciando o sistema...${N}"\n'
+        .. '                sleep 2\n'
+        .. '                systemctl reboot\n'
+        .. '                ;;\n'
+        .. '            *)\n'
+        .. '                echo -e "${Y}Ok. Reinicie depois para aplicar as atualizações.${N}"\n'
+        .. '                ;;\n'
+        .. '        esac\n'
+        .. '    fi\n'
+        .. 'fi\n'
         .. 'read -p "Pressione Enter para fechar..."\n'
 
     noctalia.runInTerminal(script)
@@ -644,6 +742,7 @@ function onIpc(event, payload)
         if noctalia.fileExists(markerPath) then
             noctalia.removeFile(markerPath)
         end
+        notifyRebootIfNeeded()
         refresh(false)
     else
         noctalia.log("noctaliav5: unknown IPC event: " .. event)

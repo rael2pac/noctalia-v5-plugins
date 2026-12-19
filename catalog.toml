@@ -1,12 +1,12 @@
 [[plugin]]
 id = "rael2pac/arch-updater"
 name = "Arch Update"
-version = "3.5.3"
+version = "3.6.0"
 author = "rael2pac"
 license = "MIT"
 icon = "arrow-big-down-lines"
 description = "A plugin to manage updates on Arch Linux (system, AUR, Flatpak)"
-plugin_api = 3
+plugin_api = 56
 tags = ["Bar", "Desktop", "Panel", "Launcher", "System", "Utility"]
 
 [[plugin]]
