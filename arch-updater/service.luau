@@ -20,6 +20,13 @@ local refreshInFlightTicks = 0
 local updating = false
 local updatingTicks = 0
 
+local COMMAND_TIMEOUT_SECONDS = 60
+local MAX_REFRESH_RETRIES = 3
+local RETRY_DELAY_SECONDS = 20
+local refreshRetryAttempts = 0
+local refreshRetryScheduled = false
+local refreshRetryGeneration = 0
+
 local markerPath
 do
     local dir = noctalia.pluginDataDir()
@@ -56,12 +63,11 @@ local function checkNoctalia(str)
     if detect then
         for _, name in ipairs(noctaliaNames) do
             if string.find(str, name, 1, true) then
-                state.noctaliaUpdate = true
-                return
+                return true
             end
         end
     end
-    state.noctaliaUpdate = false
+    return false
 end
 
 local function parseUpdates(output, source)
@@ -131,6 +137,16 @@ local function shellEscape(s)
     return s
 end
 
+local function shellQuote(s)
+    local escaped = string.gsub(s or "", "'", "'\\''")
+    return "'" .. escaped .. "'"
+end
+
+local function withTimeout(cmd, seconds)
+    if not cmd or cmd == "" then return cmd end
+    return "timeout -k 5 " .. tostring(seconds or COMMAND_TIMEOUT_SECONDS) .. " bash -c " .. shellQuote(cmd)
+end
+
 local function countLines(s)
     if not s or s == "" then return 0 end
     local n = 0
@@ -183,14 +199,66 @@ local function resetState()
     publishState()
 end
 
-local function finalizeRefresh(prev, showToast)
+local function cancelRetries()
+    refreshRetryAttempts = 0
+    refreshRetryScheduled = false
+    refreshRetryGeneration = refreshRetryGeneration + 1
+end
+
+local function finishRefresh()
+    refreshInFlight = false
+    refreshInFlightTicks = 0
+    if refreshQueued then
+        refreshQueued = false
+        return true
+    end
+    return false
+end
+
+local function scheduleRetry()
+    if refreshRetryScheduled or refreshRetryAttempts >= MAX_REFRESH_RETRIES then
+        return
+    end
+    refreshRetryScheduled = true
+    refreshRetryAttempts = refreshRetryAttempts + 1
+    refreshRetryGeneration = refreshRetryGeneration + 1
+    local generation = refreshRetryGeneration
+    noctalia.runAsync("sleep " .. tostring(RETRY_DELAY_SECONDS), function()
+        if generation ~= refreshRetryGeneration then
+            return
+        end
+        refreshRetryScheduled = false
+        if not updating and not refreshInFlight then
+            refresh(false)
+        end
+    end)
+end
+
+local function failRefresh(reason)
+    if reason then
+        noctalia.log("noctaliav5: arch-updater check failed: " .. tostring(reason))
+    end
+    if finishRefresh() then
+        refresh(true)
+    else
+        scheduleRetry()
+    end
+end
+
+local function finalizeRefresh(pending, prev, showToast)
     local newUpdates = {}
-    for _, u in ipairs(state.updates) do
+    for _, u in ipairs(pending.updates) do
         if not prev[u.source .. ":" .. u.id] then
             table.insert(newUpdates, u)
         end
     end
 
+    cancelRetries()
+    state.updates = pending.updates
+    state.systemStr = pending.systemStr
+    state.aurStr = pending.aurStr
+    state.flatpakStr = pending.flatpakStr
+    state.noctaliaUpdate = pending.noctaliaUpdate
     previousIds = snapshotIds(state.updates)
     state.count = #state.updates
     local now = os.date("*t")
@@ -226,19 +294,17 @@ local function finalizeRefresh(prev, showToast)
         noctalia.notify("Arch Updater", noctalia.tr("toast.noNewUpdates"))
     end
 
-    refreshInFlight = false
-    if refreshQueued then
-        refreshQueued = false
+    if finishRefresh() then
         refresh(true)
     end
 end
 
-local function checkFlatpak(prev, showToast)
+local function checkFlatpak(pending, prev, showToast)
     local cmd = "timeout 30 flatpak update --no-deploy --noninteractive >/dev/null 2>&1 || true; "
         .. "join -t'\\t' -j1 "
         .. "<(flatpak remote-ls --updates --columns=application,name,version 2>/dev/null | sort -t'\\t' -k1,1) "
         .. "<(flatpak list --columns=application,version 2>/dev/null | sort -t'\\t' -k1,1)"
-    noctalia.runAsync(cmd, function(result)
+    noctalia.runAsync(withTimeout(cmd, 45), function(result)
         if result.exitCode == 0 and result.stdout and result.stdout ~= "" then
             local flatpakUpdates = {}
             for line in string.gmatch(result.stdout, "[^\n]+") do
@@ -258,52 +324,72 @@ local function checkFlatpak(prev, showToast)
                 end
             end
             for _, u in ipairs(flatpakUpdates) do
-                table.insert(state.updates, u)
+                table.insert(pending.updates, u)
             end
-            state.flatpakStr = joinNames(flatpakUpdates)
+            pending.flatpakStr = joinNames(flatpakUpdates)
         else
-            state.flatpakStr = ""
+            pending.flatpakStr = ""
         end
-        finalizeRefresh(prev, showToast)
+        finalizeRefresh(pending, prev, showToast)
     end)
 end
 
-local function checkAUR(prev, showToast)
-    local cmd = noctalia.getConfig("aurCmd") or "yay -Qua 2>/dev/null"
-    noctalia.runAsync(cmd, function(result)
-        if result.exitCode == 0 and result.stdout and result.stdout ~= "" then
-            local aurUpdates = parseUpdates(result.stdout, "aur")
+local function checkAUR(pending, prev, showToast)
+    local rawCmd = noctalia.getConfig("aurCmd") or "yay -Qua 2>/dev/null"
+    noctalia.runAsync(withTimeout(rawCmd, COMMAND_TIMEOUT_SECONDS), function(result)
+        local stdout = result.stdout or ""
+        if result.exitCode == 0 and stdout ~= "" then
+            local aurUpdates = parseUpdates(stdout, "aur")
             for _, u in ipairs(aurUpdates) do
-                table.insert(state.updates, u)
+                table.insert(pending.updates, u)
             end
-            state.aurStr = joinNames(aurUpdates)
+            pending.aurStr = joinNames(aurUpdates)
         else
-            state.aurStr = ""
+            pending.aurStr = ""
+            if result.exitCode == 124 then
+                noctalia.log("noctaliav5: arch-updater AUR check timed out")
+            end
         end
-        checkNoctalia(state.systemStr .. "\n" .. state.aurStr)
+        pending.noctaliaUpdate = checkNoctalia(pending.systemStr .. "\n" .. pending.aurStr)
 
         local flatpakEnabled = noctalia.getConfig("flatpakEnabled")
         if flatpakEnabled == nil then flatpakEnabled = true end
         if flatpakEnabled then
-            checkFlatpak(prev, showToast)
+            checkFlatpak(pending, prev, showToast)
         else
-            state.flatpakStr = ""
-            finalizeRefresh(prev, showToast)
+            pending.flatpakStr = ""
+            finalizeRefresh(pending, prev, showToast)
         end
     end)
 end
 
-local function checkSystem(prev, showToast)
-    local cmd = noctalia.getConfig("systemCmd") or "checkupdates 2>/dev/null"
-    noctalia.runAsync(cmd, function(result)
-        if result.exitCode == 0 and result.stdout and result.stdout ~= "" then
-            state.updates = parseUpdates(result.stdout, "system")
-            state.systemStr = joinNames(state.updates)
+local function checkSystem(pending, prev, showToast)
+    local rawCmd = noctalia.getConfig("systemCmd") or "checkupdates 2>/dev/null"
+    noctalia.runAsync(withTimeout(rawCmd, COMMAND_TIMEOUT_SECONDS), function(result)
+        local code = result.exitCode or 0
+        local stdout = result.stdout or ""
+        local failed = false
+
+        if code == 124 or code == 137 then
+            failed = true
+        elseif stdout ~= "" then
+            pending.updates = parseUpdates(stdout, "system")
+            pending.systemStr = joinNames(pending.updates)
+        elseif code == 0 or code == 2 then
+            pending.updates = {}
+            pending.systemStr = ""
+        elseif code == 1 and not string.find(rawCmd, "checkupdates", 1, true) then
+            pending.updates = {}
+            pending.systemStr = ""
         else
-            state.updates = {}
-            state.systemStr = ""
+            failed = true
         end
-        checkAUR(prev, showToast)
+
+        if failed then
+            failRefresh("system command exit " .. tostring(code))
+            return
+        end
+        checkAUR(pending, prev, showToast)
     end)
 end
 
@@ -312,7 +398,9 @@ function refresh(showToast)
         return
     end
     if refreshInFlight then
-        refreshQueued = true
+        if showToast then
+            refreshQueued = true
+        end
         return
     end
     refreshInFlight = true
@@ -320,13 +408,13 @@ function refresh(showToast)
     refreshQueued = false
 
     local prev = previousIds
-    state.updates = {}
-    state.systemStr = ""
-    state.aurStr = ""
-    state.flatpakStr = ""
-    state.noctaliaUpdate = false
-
-    publishState()
+    local pending = {
+        updates = {},
+        systemStr = "",
+        aurStr = "",
+        flatpakStr = "",
+        noctaliaUpdate = false,
+    }
 
     if showToast then
         local showToasts = noctalia.getConfig("showToasts")
@@ -336,7 +424,7 @@ function refresh(showToast)
         end
     end
 
-    checkSystem(prev, showToast)
+    checkSystem(pending, prev, showToast)
 end
 
 local function notifyRebootIfNeeded()
@@ -415,8 +503,8 @@ local function doUpdate()
         .. 'echo -e "${B}📦 ATUALIZANDO O SISTEMA${N}"\n'
         .. 'echo "=========================================="\n'
         .. '\n'
-        .. 'PACMAN_PRE=$(checkupdates 2>/dev/null || true)\n'
-        .. 'AUR_PRE=$(yay -Qua 2>/dev/null || true)\n'
+        .. 'PACMAN_PRE=$(timeout 60 checkupdates 2>/dev/null || true)\n'
+        .. 'AUR_PRE=$(timeout 60 yay -Qua 2>/dev/null || true)\n'
         .. 'LOG_START=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)\n'
         .. '\n'
         .. 'echo -e "${Y}-> INICIANDO AS ATUALIZAÇÕES${N}"\n'
@@ -665,7 +753,7 @@ end
 
 local function waitForNetwork(callback, attempts)
     attempts = attempts or 0
-    noctalia.runAsync("ping -c1 -W2 1.1.1.1 >/dev/null 2>&1", function(result)
+    noctalia.runAsync("ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && timeout 3 getent hosts archlinux.org >/dev/null 2>&1", function(result)
         if result.exitCode == 0 then
             callback()
         elseif attempts < 15 then
@@ -714,12 +802,7 @@ function update()
     if refreshInFlight then
         refreshInFlightTicks = refreshInFlightTicks + 1
         if refreshInFlightTicks >= 30 then
-            refreshInFlight = false
-            refreshInFlightTicks = 0
-            if refreshQueued then
-                refreshQueued = false
-                refresh(true)
-            end
+            failRefresh("check did not finish")
         end
         return
     end
@@ -728,7 +811,9 @@ end
 
 function onConfigChanged()
     applyRefreshInterval()
-    refresh(false)
+    if not refreshInFlight and not updating then
+        refresh(false)
+    end
 end
 
 function onIpc(event, payload)
