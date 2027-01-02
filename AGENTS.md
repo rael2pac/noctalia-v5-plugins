@@ -17,6 +17,22 @@ computador a partir da **fonte git** `rael2pac`
 
 O `catalog.toml` na raiz lista todos e deve sempre ter a mesma `version` de cada `plugin.toml`.
 
+## umbriel-config (fork pt-BR)
+
+`umbriel-config/` é um **fork** do plugin `0rz0rz0rz/umbriel-settings` (MIT), com a interface em
+português (pt-BR) e mantido aqui. Detalhes que não se devem perder:
+
+- **Id:** `rael2pac/umbriel-config` (widget `…:settings`, painel `…:main`).
+- **Tradução do conteúdo** (etiquetas, ajudas, opções, ações) — pelo helper Python:
+  `umbriel_core/i18n.py` + `umbriel_core/i18n_pt_BR.json`, chamados em `umbriel_settings.py` (`cmd_meta`).
+- **Tradução da moldura da interface** (botões, títulos, nomes de páginas, mensagens) — em Luau,
+  dentro da shell: `lib/i18n.luau`, ligada no ponto único de render de `lib/shell.luau`
+  (`panel.render(i18n.translateTree(...))`) e no tooltip/etiqueta de `bar.luau`.
+- **`tomlkit` vai embutido** em `umbriel-config/tomlkit/` (Python puro, MIT, `LICENSE` incluída) —
+  o plugin **não** depende de `python-tomlkit` no sistema (removido das `dependencies`).
+- **Atualizar a partir do upstream:** o fluxo em `~/Apps/umbriel-settings/atualizar-traducao.sh`
+  (clona a versão nova, reaproveita/atualiza a tradução, reembute o tomlkit) e depois commitar aqui.
+
 ## Como testar mudanças
 
 O runtime do Noctalia usa o cache materializado em
