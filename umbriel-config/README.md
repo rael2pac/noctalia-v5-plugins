@@ -28,8 +28,8 @@ runs and downloads.
 ## Requirements
 
 - Noctalia 5.4.0 or newer (plugin API 43) and `python3` 3.11+ (runs the bundled helper).
-- `python-tomlkit`: edits the config while keeping its formatting. Without it the panel says what to
-  install; user folders and default apps still work.
+- `tomlkit` (edita o config mantendo a formatação) — **já vem embutido** nesta fork, não precisa de
+  instalar nada. (No upstream é a dependência `python-tomlkit`.)
 - `umbriel` on `PATH`: defaults, ranges, validation before saving, the **Outputs** display arrangement and
   mode lists, **Pick from open windows/layers**, **Use the focused window**, live refresh (`umbriel subscribe`)
   and **Run now**.

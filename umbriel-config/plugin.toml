@@ -7,8 +7,8 @@ license = "MIT"
 icon = "settings"
 description = "Configura todas as opções do Umbriel (incluindo includes, atalhos, regras e monitores), com revisão e backups. Interface em português (pt-BR)."
 # Every command the plugin runs (community rule; tests/test_panel.py checks it); all after umbriel are optional
-# (README Requirements).
-dependencies = ["python3", "python-tomlkit", "umbriel", "gio", "xdg-open", "notify-send", "fc-list", "gsettings"]
+# (README Requirements). python-tomlkit is *bundled* in this fork, so it is not a dependency.
+dependencies = ["python3", "umbriel", "gio", "xdg-open", "notify-send", "fc-list", "gsettings"]
 tags = ["umbriel", "panel", "bar", "system", "utility"]
 
 [[widget]]
