@@ -13,6 +13,7 @@ computador a partir da **fonte git** `rael2pac`
 | disk-monitor | `rael2pac/disk-monitor` | 2.0.0 |
 | audio-switcher | `rael2pac/audio-switcher` | 1.2.6 |
 | gpu-temp | `rael2pac/gpu-temp` | 1.0.0 |
+| umbriel-config | `rael2pac/umbriel-config` | 0.5.1 |
 
 O `catalog.toml` na raiz lista todos e deve sempre ter a mesma `version` de cada `plugin.toml`.
 

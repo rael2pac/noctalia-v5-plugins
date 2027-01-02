@@ -52,3 +52,14 @@ icon         = "speakerphone"
 description  = "Roteia apps individualmente para saidas de audio diferentes"
 plugin_api   = 3
 tags         = ["Bar", "Panel", "Audio", "System", "Utility"]
+
+[[plugin]]
+id           = "rael2pac/umbriel-config"
+name         = "Umbriel Config"
+version      = "0.5.1"
+author       = "rael2pac"
+license      = "MIT"
+icon         = "settings"
+description  = "Configura todas as opcoes do Umbriel (incluindo includes, atalhos, regras e monitores) com revisao e backups. Interface em portugues (pt-BR)."
+plugin_api   = 43
+tags         = ["Umbriel", "Panel", "Bar", "System", "Utility"]

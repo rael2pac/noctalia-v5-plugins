@@ -1,0 +1,30 @@
+{
+  "settings": {
+    "display": {
+      "label": "Mostrar",
+      "description": "O que o widget da barra mostra. Uma barra vertical mostra sempre só o ícone.",
+      "options": {
+        "icon_text": "Ícone e texto",
+        "icon": "Só ícone",
+        "text": "Só texto"
+      }
+    },
+    "icon": {
+      "label": "Ícone",
+      "description": "O ícone mostrado no widget da barra.",
+      "options": {
+        "settings": "Engrenagem",
+        "settings-2": "Engrenagem (alternativa)",
+        "settings-cog": "Engrenagem com roda dentada",
+        "adjustments-horizontal": "Controles deslizantes",
+        "adjustments-cog": "Controles com roda dentada",
+        "tool": "Chave inglesa",
+        "tools": "Chave inglesa e chave de fenda",
+        "moon": "Lua",
+        "moon-stars": "Lua e estrelas",
+        "moon-2": "Lua cheia",
+        "home-cog": "Casa com roda dentada"
+      }
+    }
+  }
+}
